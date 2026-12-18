@@ -18,7 +18,6 @@ if (missing.length) {
 
 const app = express()
 
-const PORT = process.env.PORT || 5000
 
 // behind a proxy (Render, Railway, etc.) this lets the rate limiter see real IPs
 app.set('trust proxy', 1)
@@ -60,6 +59,9 @@ app.use((err, req, res, next) => {
 })
 
 // connect to the database first, then start listening
+
+const PORT = process.env.PORT || 5000
+
 connectDB().then(() => {
     app.listen(PORT, () => {
         console.log(`Server is running on port ${PORT}`);

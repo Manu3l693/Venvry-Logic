@@ -31,8 +31,11 @@ const codeError = (res, result) => {
   return fail(res, 400, 'That code is not correct.', 'CODE_INVALID', 'code')
 }
 
-const findUser = (email, role) =>
-  User.findOne({ email: String(email || '').toLowerCase().trim(), role })
+const EMAIL_TAKEN = 'This email is already registered. Use a different email or log in.'
+
+// one email = one account, whatever the role
+const findUser = (email) =>
+  User.findOne({ email: String(email || '').toLowerCase().trim() })
 
 // POST /api/auth/register
 exports.register = async (req, res) => {
@@ -50,19 +53,29 @@ exports.register = async (req, res) => {
   ]
   if (errors.length) return failMany(res, errors)
 
-  const existing = await findUser(email, role)
+  // a verified account with this email (any role) blocks the sign-up
+  const existing = await findUser(email)
   if (existing?.emailVerified) {
-    return fail(res, 409, `A ${role} account with this email already exists`, 'ACCOUNT_EXISTS', 'email')
+    return fail(res, 409, EMAIL_TAKEN, 'EMAIL_TAKEN', 'email')
   }
 
-  // an unverified leftover from a failed sign-up is simply overwritten
-  const user = existing || new User({ email, role })
+  // an unverified leftover from a failed sign-up is simply overwritten (role included)
+  const user = existing || new User({ email })
+  user.role = role
   user.name = name
   user.passwordHash = await bcrypt.hash(password, 12)
-  if (role === 'rider') user.vehicle = vehicle
+  user.vehicle = role === 'rider' ? vehicle : undefined
 
   const code = issueCode(user, 'verify')
-  await user.save()
+
+  try {
+    await user.save()
+  } catch (err) {
+    // two sign-ups with the same email at the same moment
+    if (err.code === 11000) return fail(res, 409, EMAIL_TAKEN, 'EMAIL_TAKEN', 'email')
+    throw err
+  }
+
   await sendCodeEmail(user.email, code, 'verify')
 
   res.status(201).json({ message: 'Code sent', email: user.email, role })
@@ -70,8 +83,8 @@ exports.register = async (req, res) => {
 
 // POST /api/auth/verify-email
 exports.verifyEmail = async (req, res) => {
-  const { email, role, code } = req.body
-  const user = await findUser(email, role)
+  const { email, code } = req.body
+  const user = await findUser(email)
   if (!user) return fail(res, 400, 'That code is not correct.', 'CODE_INVALID', 'code')
 
   const result = checkCode(user, 'verify', String(code || ''))
@@ -88,12 +101,12 @@ exports.verifyEmail = async (req, res) => {
   res.json({ user: publicUser(user), ...session })
 }
 
-// POST /api/auth/resend-code   { email, role, purpose: 'verify' | 'reset' }
+// POST /api/auth/resend-code   { email, purpose: 'verify' | 'reset' }
 exports.resendCode = async (req, res) => {
-  const { email, role, purpose } = req.body
+  const { email, purpose } = req.body
   if (!['verify', 'reset'].includes(purpose)) return fail(res, 400, 'Invalid request', 'INVALID_REQUEST')
 
-  const user = await findUser(email, role)
+  const user = await findUser(email)
   // same reply whether or not the account exists, so emails can't be guessed
   if (user && (purpose === 'reset' || !user.emailVerified)) {
     // 60 second cooldown
@@ -114,9 +127,18 @@ exports.login = async (req, res) => {
   const { email, password, role } = req.body
   if (!ROLES.includes(role)) return fail(res, 400, 'Invalid role', 'INVALID_ROLE')
 
-  const user = await findUser(email, role)
+  const user = await findUser(email)
   const ok = user && (await bcrypt.compare(password || '', user.passwordHash))
   if (!ok) return fail(res, 401, 'Wrong email or password', 'BAD_CREDENTIALS', 'password')
+
+  // right email and password, but the wrong role's login page
+  if (user.role !== role) {
+    return fail(
+      res, 403,
+      `This email belongs to a ${user.role} account. Log in from the ${user.role} page.`,
+      'WRONG_ROLE', 'form'
+    )
+  }
 
   if (!user.emailVerified) {
     const code = issueCode(user, 'verify')
@@ -132,12 +154,12 @@ exports.login = async (req, res) => {
 
 // POST /api/auth/forgot-password
 exports.forgotPassword = async (req, res) => {
-  const { email, role } = req.body
+  const { email } = req.body
 
   const errors = toErrors('email', emailErrors(email))
   if (errors.length) return failMany(res, errors)
 
-  const user = ROLES.includes(role) ? await findUser(email, role) : null
+  const user = await findUser(email)
 
   if (user && user.emailVerified) {
     const code = issueCode(user, 'reset')
@@ -150,8 +172,8 @@ exports.forgotPassword = async (req, res) => {
 
 // POST /api/auth/verify-reset-code
 exports.verifyResetCode = async (req, res) => {
-  const { email, role, code } = req.body
-  const user = await findUser(email, role)
+  const { email, code } = req.body
+  const user = await findUser(email)
   if (!user) return fail(res, 400, 'That code is not correct.', 'CODE_INVALID', 'code')
 
   const result = checkCode(user, 'reset', String(code || ''))

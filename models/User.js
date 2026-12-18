@@ -3,7 +3,10 @@ const mongoose = require('mongoose')
 const userSchema = new mongoose.Schema(
   {
     name: { type: String, required: true, trim: true },
-    email: { type: String, required: true, lowercase: true, trim: true },
+
+    // one email = one account, whatever the role
+    email: { type: String, required: true, lowercase: true, trim: true, unique: true },
+
     passwordHash: { type: String, required: true },
     role: { type: String, enum: ['buyer', 'seller', 'rider', 'admin'], required: true },
     vehicle: { type: String, trim: true }, // riders only
@@ -22,8 +25,5 @@ const userSchema = new mongoose.Schema(
   },
   { timestamps: true }
 )
-
-// the same email can have one account per role
-userSchema.index({ email: 1, role: 1 }, { unique: true })
 
 module.exports = mongoose.model('User', userSchema)
